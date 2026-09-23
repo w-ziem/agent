@@ -1,11 +1,9 @@
 package agent.platform.telegram;
 
 import agent.platform.common.properties.TelegramProperties;
-import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -22,13 +20,7 @@ import java.net.http.HttpResponse;
 @RestController
 public class TelegramClient {
     private final TelegramProperties properties;
-    private HttpClient httpClient;
-
-    @PostConstruct
-    void init() {
-        this.httpClient = HttpClient.newHttpClient();
-        System.out.println("TelegramProperties: " + properties);
-    }
+    private final HttpClient httpClient;
 
     private HttpRequest buildRequest(String message) throws URISyntaxException {
         URI uriWithQueryParams = UriComponentsBuilder.fromUriString(properties.getBotUrl() + "/sendMessage")
