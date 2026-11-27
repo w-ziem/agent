@@ -17,6 +17,9 @@ import java.net.http.HttpResponse;
 
 import static java.lang.Thread.sleep;
 
+/*
+* Works synchronously because processing updates is synchronous by design
+* */
 @RequiredArgsConstructor
 @Service
 public class UpdatePoller {
@@ -26,65 +29,78 @@ public class UpdatePoller {
     private final UpdateProcessor updateProcessor;
 
     private long lastOffset = 0;
-    private boolean isRunning = true;
+    private volatile boolean isRunning = true;
 
     @EventListener(ApplicationReadyEvent.class)
-    public void startPolling() {
+    public void startPolling() throws InterruptedException {
         System.out.println("Starting update polling...");
         pollUpdates();
     }
 
+    private void pollUpdates() throws InterruptedException {
 
-    private void pollUpdates() {
-        if(!this.isRunning) return;
+        while (isRunning) {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(UriComponentsBuilder
+                            .fromUriString(properties.getBotUrl() + "/getUpdates")
+                            .queryParam("offset", this.lastOffset)
+                            .queryParam("limit", 5)
+                            .queryParam("timeout", 10)
+                            .build()
+                            .toUri())
+                    .GET()
+                    .build();
 
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(UriComponentsBuilder
-                        .fromUriString(properties.getBotUrl() + "/getUpdates")
-                        .queryParam("offset", this.lastOffset+1)
-                        .queryParam("limit", 5)
-                        .queryParam("timeout", 10)
-                        .build()
-                        .toUri())
-                .GET()
-                .build();
+            try {
+                HttpResponse<String> res = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                this.handleResponse(res);
+                // loop auto-polls next
+            } catch (Exception e) {
+                System.err.println("Http error polling updates: " + e.getMessage());
+                sleep(10_000);
+            }
 
-        httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
-                .thenAccept(response -> this.handleResponse(response))
-                .exceptionally(ex -> {
-                    System.err.println("Error sending request: " + ex.getMessage());
-                    pollUpdates();
-                    return null;
-                });
-
+        }
     }
 
     private void handleResponse(HttpResponse<String> res) {
-        System.out.println("Recieved getUpdates respone: " + res.body());
         try {
-            if (res.statusCode() == 200) { //Http status code, doesn't indicate success of the request, just that the request was handled by the server
+            // Http status code, doesn't indicate success of the request, just that the
+            // server handled the request
+            if (res.statusCode() == 200) {
                 TelegramResponse telegramResponse = objectMapper.readValue(res.body(), TelegramResponse.class);
 
-                if ( telegramResponse.ok() && !telegramResponse.result().isEmpty()) {
-                    for( TelegramUpdate update : telegramResponse.result()) {
-                        updateProcessor.processUpdate(update);
-                        this.lastOffset = Math.max(this.lastOffset, update.update_id()+1); //update offset
+                if (telegramResponse.ok() && !telegramResponse.result().isEmpty()) {
+                    for (TelegramUpdate update : telegramResponse.result()) {
+                        if (update.message() != null) {
+                            try {
+                                updateProcessor.processUpdate(update);
+                                // update offset only if the update was processed successfully
+                                this.lastOffset = Math.max(this.lastOffset, update.updateId() + 1);
+                            } catch (ProcessingFailedException ex) {
+                                System.err.println("Error processing update: " + ex.getMessage());
+                                // if processing failed, offset is not updated, so this update will be processed
+                                // again
+                            }
+                        }
                     }
-                }
-
-                if (!telegramResponse.ok()) {
-                    System.err.println("Error: " + telegramResponse.description());
+                } else if (telegramResponse.ok() && telegramResponse.result().isEmpty()) {
+                    // if no updates, just start polling again
+                    return;
+                } else {
+                    // if ok is false, something went wrong, fallback
+                    System.err.println("getUpdates response error_code: " + telegramResponse.error_code());
+                    sleep(10000);
                 }
             } else {
                 System.err.println("getUpdates response error_code: " + res.statusCode());
                 System.err.println("getUpdates response description: " + res.body());
                 System.out.println("Sleeping for 10 seconds and retrying...");
-                sleep(10000);
+                sleep(10000); // Http Error, sleep for 10 seconds and retry
+                return;
             }
         } catch (Exception e) {
             System.err.println("Error handling response: " + e.getMessage());
-        } finally {
-            pollUpdates();
         }
     }
 
